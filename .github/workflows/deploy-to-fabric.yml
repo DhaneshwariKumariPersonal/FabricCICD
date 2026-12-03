@@ -12,13 +12,13 @@ on:
       items_in_scope:
         description: 'Fabric items to deploy'
         required: true
-        default: '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob,DataAgent]'
+        default: '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob]'
 
 env:
   GITDIRECTORY: fabric
   ITEMS_IN_SCOPE: >-
     ${{ github.event.inputs.items_in_scope
-        || '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob,DataAgent]' }}
+        || '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob]' }}
 
 permissions:
   id-token: write
@@ -26,19 +26,22 @@ permissions:
 
 jobs:
   # -------------------------------------------------------------------------
-  # Stage 1: DeployToFabric  (equivalent of DevOps stage "DeployToFabric")
+  # Stage 1: DeployToFabric - Deploy Fabric items using OIDC
   # -------------------------------------------------------------------------
   deploy-to-fabric:
     name: Deploy to Fabric Workspace
     runs-on: ubuntu-latest
-    environment: ${{ github.ref_name }}   # dev / test / prod -> GH Environment
-    env:
-      AZTENANTID: ${{ secrets.AZTENANTID }}
-      AZCLIENTID: ${{ secrets.AZCLIENTID }}
-      AZSPSECRET: ${{ secrets.AZSPSECRET }}
+    environment: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZCLIENTID }}
+          tenant-id: ${{ secrets.AZTENANTID }}
+          allow-no-subscriptions: true
+         
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -58,14 +61,11 @@ jobs:
       - name: Run fabric-cicd deployment
         run: |
           python .deploy/deploy-to-fabric.py \
-            --aztenantid    "$AZTENANTID" \
-            --azclientid    "$AZCLIENTID" \
-            --azspsecret    "$AZSPSECRET" \
-            --target_env    "${GITHUB_REF_NAME}" \
+            --target_env "${GITHUB_REF_NAME}" \
             --items_in_scope "$ITEMS_IN_SCOPE"
 
   # -------------------------------------------------------------------------
-  # Stage 2: MainETLRun  (dependsOn: DeployToFabric)
+  # Stage 2: MainETLRun (dependsOn: DeployToFabric) - Run ingestion pipeline
   # -------------------------------------------------------------------------
   main-etl-run:
     name: Run Main ETL Pipeline
@@ -75,7 +75,6 @@ jobs:
     env:
       AZTENANTID: ${{ secrets.AZTENANTID }}
       AZCLIENTID: ${{ secrets.AZCLIENTID }}
-      AZSPSECRET: ${{ secrets.AZSPSECRET }}
     steps:
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -90,8 +89,16 @@ jobs:
       - name: Configure Fabric CLI
         run: fab config set encryption_fallback_enabled true
 
-      - name: Authenticate to Fabric
-        run: fab auth login -u "$AZCLIENTID" -p "$AZSPSECRET" --tenant "$AZTENANTID"
+      - name: Authenticate to Fabric (federated credential)
+        run: |
+          OIDC_TOKEN="$(curl -sS \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" \
+            | jq -r '.value')"
+          echo "::add-mask::${OIDC_TOKEN}"
+          fab auth login -u "$AZCLIENTID" \
+            --federated-token "$OIDC_TOKEN" \
+            --tenant "$AZTENANTID"
 
       - name: Run API Ingestion Pipeline
         run: |
@@ -100,7 +107,8 @@ jobs:
           fab job run "$WORKSPACE_NAME.workspace/API_Ingestion_Pipeline.datapipeline"
 
   # -------------------------------------------------------------------------
-  # Stage 3: RunSemanticModelConnRepair  (dependsOn: MainETLRun)
+  # Stage 3: RunSemanticModelConnRepair (dependsOn: MainETLRun)
+  #          Repair semantic models using an existing Fabric SQL connection
   # -------------------------------------------------------------------------
   semantic-model-repair:
     name: Run Semantic Model Conn Repair
@@ -110,9 +118,15 @@ jobs:
     env:
       AZTENANTID: ${{ secrets.AZTENANTID }}
       AZCLIENTID: ${{ secrets.AZCLIENTID }}
-      AZSPSECRET: ${{ secrets.AZSPSECRET }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZCLIENTID }}
+          tenant-id: ${{ secrets.AZTENANTID }}
+          allow-no-subscriptions: true
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -133,16 +147,14 @@ jobs:
       - name: Repair semantic model connections
         run: |
           python .deploy/post-deploy-semantic-model-repair.py \
-            --aztenantid     "$AZTENANTID" \
-            --azclientid     "$AZCLIENTID" \
-            --azspsecret     "$AZSPSECRET" \
-            --target_env     "${GITHUB_REF_NAME}" \
+            --aztenantid "$AZTENANTID" \
+            --azclientid "$AZCLIENTID" \
+            --target_env "${GITHUB_REF_NAME}" \
             --target_lakehouse DemoLakehouse
 
   # -------------------------------------------------------------------------
-  # Stage 4: BuildWHDacpac  (dependsOn: MainETLRun) - Windows agent
+  # Stage 4: BuildWHDacpac (dependsOn: MainETLRun) - Windows agent
   # -------------------------------------------------------------------------
- 
   build-wh-dacpac:
     name: Build WH SQL Endpoint DACPAC
     needs: main-etl-run
@@ -195,7 +207,8 @@ jobs:
           if-no-files-found: error
 
   # -------------------------------------------------------------------------
-  # Stage 5: WHDeploy  (dependsOn: BuildWHDacpac) - deploy job on wh-sql-gateway
+  # Stage 5: WHDeploy (dependsOn: BuildWHDacpac) - Windows agent
+  #          Deploy Warehouse DACPAC using an OIDC-acquired SQL access token
   # -------------------------------------------------------------------------
   wh-deploy:
     name: Deploy DACPAC to Fabric Warehouse SQL Endpoint
@@ -203,12 +216,16 @@ jobs:
     runs-on: windows-latest
     environment: ${{ github.ref_name }}
     env:
-      AZTENANTID:      ${{ secrets.AZTENANTID }}
-      AZCLIENTID:      ${{ secrets.AZCLIENTID }}
-      AZSPSECRET:      ${{ secrets.AZSPSECRET }}
       SQLENDPOINTCONN: ${{ secrets.SQLENDPOINTCONN }}
-      WHDBName:        ${{ vars.WHDBNAME }}
+      WHDBName: ${{ vars.WHDBNAME }}
     steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZCLIENTID }}
+          tenant-id: ${{ secrets.AZTENANTID }}
+          allow-no-subscriptions: true
+
       - name: Download WH DACPAC artifact
         uses: actions/download-artifact@v4
         with:
@@ -218,11 +235,6 @@ jobs:
       - name: Publish DACPAC with SqlPackage
         shell: pwsh
         run: |
-          az login --service-principal `
-            -u "$env:AZCLIENTID" `
-            -p "$env:AZSPSECRET" `
-            --tenant "$env:AZTENANTID"
-
           dotnet tool install -g Microsoft.sqlpackage --version 162.*
 
           $dacpac = Get-ChildItem "wh-drop" -Recurse -Filter "$($env:WHDBName)*.dacpac" |
