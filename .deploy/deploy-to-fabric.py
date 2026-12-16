@@ -4,7 +4,7 @@
 """
 Example demonstrating:  
 1. Access variable group values from Python. Note for sensitive variables ensure the variable group is linked to key vault. See https://learn.microsoft.com/en-us/azure/devops/pipelines/library/link-variable-groups-to-key-vaults?view=azure-devops
-2. Use of Service Principal Name (SPN) with a Secret credential flow, leveraging the ClientSecretCredential class. 
+2. Use of a Service Principal Name (SPN) with federated identity (OIDC, no client secret). The workflow signs in with azure/login and this script reuses that session through the AzureCliCredential class.
 3. Use the Fabric reset APIs to lookup the workspace ID based on workspace name
 4. Using enable_shortcut_publish feature flag to deploy Lakehouse shortcuts
 5. Using debug log level
@@ -14,7 +14,7 @@ Example demonstrating:
 # argparse is required to gracefully deal with the arguments
 import os,argparse, requests, ast
 from fabric_cicd import FabricWorkspace, publish_all_items, unpublish_all_orphan_items,change_log_level,append_feature_flag
-from azure.identity import ClientSecretCredential
+from azure.identity import AzureCliCredential
 
 # function to return the workspace ID
 def get_workspace_id(p_ws_name, p_token):
@@ -44,9 +44,6 @@ change_log_level("DEBUG")
 
 # parse arguments from yaml pipeline. These are typically secrets from a variable group linked to an Azure Key Vault
 parser = argparse.ArgumentParser(description='Process Azure Pipeline arguments.')
-parser.add_argument('--aztenantid',type=str, help= 'tenant ID')
-parser.add_argument('--azclientid',type=str, help= 'SP client ID')
-parser.add_argument('--azspsecret',type=str, help= 'SP secret')
 parser.add_argument('--target_env',type=str, help= 'target environment')
 
 parser.add_argument('--items_in_scope',type=str, help= 'Defines the item types to be deployed')
@@ -55,7 +52,8 @@ item_types_in_scope = args.items_in_scope
 
 #get the token#
 print('Obtaining token...')
-token_credential = ClientSecretCredential(client_id=args.azclientid, client_secret=args.azspsecret, tenant_id=args.aztenantid)
+# Reuses the federated (OIDC) session created by the azure/login workflow step - no secret involved.
+token_credential = AzureCliCredential()
 
 # get target environment name
 tgtenv = args.target_env
