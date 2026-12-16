@@ -1,8 +1,27 @@
 """
 Post-deployment semantic model connection repair script.
 Adapted from FabricDevCamp/fabric-devops pattern.
-Runs on the Azure DevOps agent (not as a Fabric notebook) to avoid XMLA auth issues.
-Uses Fabric REST API and Power BI REST API with direct SP authentication.
+Runs on the GitHub Actions runner (not as a Fabric notebook) to avoid XMLA auth issues.
+Uses Fabric REST API and Power BI REST API with federated identity (OIDC): no client secret.
+
+Authentication:
+  - GitHub Actions : the job's OIDC token is exchanged for Entra tokens (needs "id-token: write")
+  - --azspsecret   : optional, only for runners without OIDC (e.g. the Azure DevOps version)
+  - otherwise      : the signed-in Azure CLI session (local runs)
+
+Settings are read from the GitHub environment (map them under "env:" in the workflow step);
+a command-line argument overrides the matching setting:
+  AZTENANTID                (secret)    --aztenantid
+  AZCLIENTID                (secret)    --azclientid
+  WORKSPACE_NAME            (variable)  --workspace_name
+  LHDBNAME                  (variable)  --target_lakehouse
+  FABRIC_SQL_CONNECTION_ID  (variable)  --connection_id     optional
+
+Fabric SQL connection used for the bind, in order:
+  1. FABRIC_SQL_CONNECTION_ID / --connection_id, if given
+  2. an existing connection named Workspace[<id>]-Lakehouse[<name>]-SqlEndpoint
+  3. a new connection with that name, using the workspace identity
+     (or the service principal secret, if --azspsecret is given)
 
 Supported semantic model storage modes (detected per model from the TMDL definition):
   - Import                  : repoint source, bind SQL connection, full refresh
@@ -13,7 +32,7 @@ Supported semantic model storage modes (detected per model from the TMDL definit
 """
 
 import os, sys, time, base64, re, argparse, json, requests
-from azure.identity import ClientSecretCredential
+from azure.identity import AzureCliCredential, ClientAssertionCredential, ClientSecretCredential
 
 FABRIC_API = "https://api.fabric.microsoft.com/v1"
 POWERBI_API = "https://api.powerbi.com/v1.0/myorg"
@@ -31,6 +50,32 @@ NAV_LH_RE = re.compile(rf'(lakehouseId\s*=\s*")({GUID})(")', re.I)
 
 PARTITION_RE = re.compile(r"^\s*partition\s+.+?=\s*(\w+)", re.M)
 MODE_RE = re.compile(r"^\s*mode:\s*(\w+)", re.M | re.I)
+
+
+def get_github_oidc_token():
+    """Request a fresh OIDC token from GitHub. Called again whenever a new Entra token is needed."""
+    response = requests.get(
+        os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"],
+        params={"audience": "api://AzureADTokenExchange"},
+        headers={"Authorization": f"Bearer {os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}"},
+        timeout=REQUEST_TIMEOUT
+    )
+    response.raise_for_status()
+    return response.json()["value"]
+
+
+def build_credential(tenant_id, client_id, client_secret):
+    """Pick the credential: explicit secret, GitHub federated identity, or Azure CLI session."""
+    if client_secret:
+        print("Auth: service principal secret")
+        return ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
+    if os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"):
+        print("Auth: GitHub federated identity (OIDC)")
+        return ClientAssertionCredential(tenant_id=tenant_id, client_id=client_id, func=get_github_oidc_token)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise RuntimeError("No OIDC token available. Add 'permissions: id-token: write' to this job.")
+    print("Auth: Azure CLI session")
+    return AzureCliCredential(tenant_id=tenant_id)
 
 
 class TokenManager:
@@ -253,12 +298,21 @@ def find_or_create_connection(server, database, ws_id, lh_name, tenant_id, clien
     try:
         for conn in get_paged(f"{FABRIC_API}/connections", headers):
             if conn.get("displayName") == display_name:
-                print(f"  Reusing existing connection: {conn['id']}")
+                cred_type = (conn.get("credentialDetails") or {}).get("credentialType", "unknown")
+                print(f"  Reusing existing connection: {conn['id']} (credential: {cred_type})")
                 return conn["id"]
     except requests.HTTPError as e:
         print(f"  Could not list connections ({e}); will try to create one")
 
-    # Create new connection
+    # Create new connection. With federated identity there is no secret to store in it,
+    # so Fabric authenticates to the SQL endpoint with the workspace identity instead.
+    if client_secret:
+        credentials = {
+            "tenantId": tenant_id, "servicePrincipalClientId": client_id,
+            "servicePrincipalSecret": client_secret, "credentialType": "ServicePrincipal"
+        }
+    else:
+        credentials = {"credentialType": "WorkspaceIdentity"}
     body = {
         "displayName": display_name,
         "connectivityType": "ShareableCloud",
@@ -271,10 +325,7 @@ def find_or_create_connection(server, database, ws_id, lh_name, tenant_id, clien
             ]
         },
         "credentialDetails": {
-            "credentials": {
-                "tenantId": tenant_id, "servicePrincipalClientId": client_id,
-                "servicePrincipalSecret": client_secret, "credentialType": "ServicePrincipal"
-            },
+            "credentials": credentials,
             "singleSignOnType": "None", "connectionEncryption": "NotEncrypted",
             "skipTestConnection": False
         }
@@ -282,7 +333,7 @@ def find_or_create_connection(server, database, ws_id, lh_name, tenant_id, clien
     response = requests.post(f"{FABRIC_API}/connections", headers=headers, json=body, timeout=REQUEST_TIMEOUT)
     if response.status_code in (200, 201):
         conn_id = response.json()["id"]
-        print(f"  Created new connection: {conn_id}")
+        print(f"  Created new connection: {conn_id} (credential: {credentials['credentialType']})")
         return conn_id
     print(f"  Failed to create connection ({response.status_code}): {response.text}")
     return None
@@ -416,7 +467,7 @@ def repair_model(sm, ws_id, target, args, token_mgr):
     sql_sources = [d for d in datasources if str(d.get("datasourceType", "")).lower() in ("sql", "sqlserver")]
 
     if sql_sources:
-        conn_id = find_or_create_connection(
+        conn_id = args.connection_id or find_or_create_connection(
             target["server"], target["database"], ws_id, args.target_lakehouse,
             args.aztenantid, args.azclientid, args.azspsecret, fabric_headers
         )
@@ -450,23 +501,36 @@ def repair_model(sm, ws_id, target, args, token_mgr):
 
 def main():
     parser = argparse.ArgumentParser(description="Post-deployment semantic model connection repair.")
-    parser.add_argument("--aztenantid", required=True)
-    parser.add_argument("--azclientid", required=True)
-    parser.add_argument("--azspsecret", required=True)
-    parser.add_argument("--target_env", required=True)
-    parser.add_argument("--target_lakehouse", default="DemoLakehouse")
+    parser.add_argument("--aztenantid", default=os.environ.get("AZTENANTID", ""))
+    parser.add_argument("--azclientid", default=os.environ.get("AZCLIENTID", ""))
+    parser.add_argument("--workspace_name", default=os.environ.get("WORKSPACE_NAME", ""))
+    parser.add_argument("--target_lakehouse", default=os.environ.get("LHDBNAME", ""))
+    parser.add_argument("--connection_id", default=os.environ.get("FABRIC_SQL_CONNECTION_ID", ""),
+                        help="Optional ID of an existing Fabric SQL connection to bind to")
+    parser.add_argument("--azspsecret", default="", help="Optional; leave out to use federated identity")
+    parser.add_argument("--target_env", default="",
+                        help="Optional; only used to look up <ENV>WORKSPACENAME when WORKSPACE_NAME is not set")
     parser.add_argument("--models", default="", help="Optional comma-separated semantic model names to repair (default: all non-default models)")
     parser.add_argument("--skip_refresh", action="store_true", help="Repair connections only; do not refresh/frame")
     args = parser.parse_args()
 
+    if not args.workspace_name and args.target_env:
+        args.workspace_name = os.environ.get(f"{args.target_env}WorkspaceName".upper(), "")
+    required = {"AZTENANTID": args.aztenantid, "AZCLIENTID": args.azclientid,
+                "WORKSPACE_NAME": args.workspace_name, "LHDBNAME": args.target_lakehouse}
+    missing = [name for name, value in required.items() if not value]
+    if missing:
+        parser.error(f"missing settings: {', '.join(missing)}. Map them under 'env:' in the workflow step, "
+                     "and check that the job sets 'environment:'.")
+
     # Authenticate
     print("Authenticating...")
-    credential = ClientSecretCredential(client_id=args.azclientid, client_secret=args.azspsecret, tenant_id=args.aztenantid)
+    credential = build_credential(args.aztenantid, args.azclientid, args.azspsecret)
     token_mgr = TokenManager(credential)
     fabric_headers = token_mgr.get_fabric_headers()
 
     # Resolve workspace
-    ws_name = os.environ[f"{args.target_env}WorkspaceName".upper()]
+    ws_name = args.workspace_name
     print(f"Workspace: {ws_name}")
     ws_id = get_workspace_id(ws_name, fabric_headers)
 
