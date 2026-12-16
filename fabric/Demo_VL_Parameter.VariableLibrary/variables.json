@@ -5,25 +5,25 @@
       "name": "WarehouseID",
       "note": "",
       "type": "Guid",
-      "value": "3ee72f9c-d48b-4a50-9e3a-7740d92b2996"
+      "value": "6bbc0498-b3e1-4c57-a110-7a8677825de6"
     },
     {
       "name": "WorkspaceID",
       "note": "",
       "type": "Guid",
-      "value": "b373f55a-2989-4443-9209-6353e0636a5c"
+      "value": "884b7bc0-063a-46e0-b5a3-12173176b691"
     },
     {
       "name": "LakehouseID",
       "note": "",
       "type": "Guid",
-      "value": "1a7672ef-59c2-4e15-b475-451bf476f599"
+      "value": "bfc52676-d91a-4eb8-a2e0-57132d7a3db2"
     },
     {
       "name": "SQLConnectionEndpoint",
       "note": "",
       "type": "String",
-      "value": "olpchl722jyehg6rfuk5r7rsnu-ll2xhm4jffbujeqjmnj6ay3klq.datawarehouse.fabric.microsoft.com"
+      "value": "olpchl722jyehg6rfuk5r7rsnu-yb5uxcb2a3qennndciltc5vwse.datawarehouse.fabric.microsoft.com"
     }
   ]
 }

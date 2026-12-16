@@ -4,19 +4,19 @@
   "variableOverrides": [
     {
       "name": "WorkspaceID",
-      "value": "348aa42c-052d-454d-b94a-9941ddfb9b63"
+      "value": "b1c64ea2-bc51-4dcc-838d-a83937adf18b"
     },
     {
       "name": "LakehouseID",
-      "value": "7e38d416-4cb9-4fde-9d6b-663028dd665b"
+      "value": "0ca4cb4d-9dac-48e0-90af-e1d7d7928176"
     },
     {
       "name": "WarehouseID",
-      "value": "7aed9c17-8086-475c-b980-98092aa416f5"
+      "value": "0615c601-06ca-4f74-b43d-a10acd36ef45"
     },
     {
       "name": "SQLConnectionEndpoint",
-      "value": "olpchl722jyehg6rfuk5r7rsnu-fssiunbnavgulokktfa53643mm.datawarehouse.fabric.microsoft.com"
+      "value": "olpchl722jyehg6rfuk5r7rsnu-ujhmnmkrxtge3a4nva4tplprrm.datawarehouse.fabric.microsoft.com"
     }
   ]
 }
