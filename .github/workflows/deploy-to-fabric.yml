@@ -3,10 +3,6 @@ name: Fabric_ContinousDeployment_Pipeline
 on:
   push:
     branches: [dev, test, prod]
-    paths:
-      - 'fabric/**'
-      - '.deploy/**'
-      - '.github/workflows/deploy-to-fabric.yml'
   workflow_dispatch:
     inputs:
       items_in_scope:
@@ -15,7 +11,11 @@ on:
         default: '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob]'
 
 env:
-  GITDIRECTORY: fabric
+  # Names come from repository variables (Settings > Secrets and variables > Actions > Variables).
+  # GitHub does not allow variables in `on.push.paths`, so the 'changes' job does that filtering instead.
+  GITDIRECTORY: ${{ vars.GITDIRECTORY }}
+  DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+  ETL_PIPELINE_NAME: ${{ vars.ETL_PIPELINE_NAME }}
   ITEMS_IN_SCOPE: >-
     ${{ github.event.inputs.items_in_scope
         || '[Notebook,DataPipeline,Lakehouse,SemanticModel,Report,VariableLibrary,Warehouse,CopyJob]' }}
@@ -26,10 +26,66 @@ permissions:
 
 jobs:
   # -------------------------------------------------------------------------
+  # Stage 0: Changes - replaces the static `paths:` trigger filter.
+  #          Deploys only when GITDIRECTORY, DEPLOY_DIR or this workflow file changed.
+  # -------------------------------------------------------------------------
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.filter.outputs.should_deploy }}
+    steps:
+      - name: Validate repository variables
+        run: |
+          missing=0
+          for v in GITDIRECTORY DEPLOY_DIR ETL_PIPELINE_NAME; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Repository variable $v is not set (Settings > Secrets and variables > Actions > Variables)."
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" != "push" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "Not a regular push - deploying."
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          WORKFLOW_FILE="${GITHUB_WORKFLOW_REF#"${GITHUB_REPOSITORY}/"}"
+          WORKFLOW_FILE="${WORKFLOW_FILE%%@*}"
+
+          if ! CHANGED="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")"; then
+            echo "Could not diff against previous commit - deploying."
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"; echo "$CHANGED"
+
+          if echo "$CHANGED" | grep -qE "^(${GITDIRECTORY}/|${DEPLOY_DIR}/|${WORKFLOW_FILE}$)"; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No relevant changes - skipping deployment."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # -------------------------------------------------------------------------
   # Stage 1: DeployToFabric - Deploy Fabric items using OIDC
   # -------------------------------------------------------------------------
   deploy-to-fabric:
     name: Deploy to Fabric Workspace
+    needs: changes
+    if: needs.changes.outputs.should_deploy == 'true'
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name }}
     steps:
@@ -58,9 +114,16 @@ jobs:
           VAR_NAME="$(echo "${TARGET_ENV}WORKSPACENAME" | tr '[:lower:]' '[:upper:]')"
           echo "${VAR_NAME}=${{ vars.WORKSPACE_NAME }}" >> "$GITHUB_ENV"
 
+      - name: Apply lakehouse name to parameter.yml
+        env:
+          LHDBNAME: ${{ vars.LHDBNAME }}
+        run: |
+          if [ -z "$LHDBNAME" ]; then echo "::error::Environment variable LHDBNAME is not set"; exit 1; fi
+          sed -i "s|__LHDBNAME__|${LHDBNAME}|g" "${GITDIRECTORY}/parameter.yml"
+
       - name: Run fabric-cicd deployment
         run: |
-          python .deploy/deploy-to-fabric.py \
+          python "${DEPLOY_DIR}/deploy-to-fabric.py" \
             --target_env "${GITHUB_REF_NAME}" \
             --items_in_scope "$ITEMS_IN_SCOPE"
 
@@ -104,7 +167,12 @@ jobs:
         run: |
           WORKSPACE_NAME="${{ vars.WORKSPACE_NAME }}"
           echo "Workspace: $WORKSPACE_NAME"
-          fab job run "$WORKSPACE_NAME.workspace/API_Ingestion_Pipeline.datapipeline"
+          # The pipeline is created in a later lab; skip (with a warning) until it has been deployed to the workspace.
+          if fab ls "$WORKSPACE_NAME.workspace" | grep -qF "${ETL_PIPELINE_NAME}.DataPipeline"; then
+            fab job run "$WORKSPACE_NAME.workspace/${ETL_PIPELINE_NAME}.datapipeline"
+          else
+            echo "::warning::Pipeline '${ETL_PIPELINE_NAME}' was not found in '$WORKSPACE_NAME'. Skipping the ETL run."
+          fi
 
   # -------------------------------------------------------------------------
   # Stage 3: RunSemanticModelConnRepair (dependsOn: MainETLRun)
@@ -145,12 +213,14 @@ jobs:
           echo "${VAR_NAME}=${{ vars.WORKSPACE_NAME }}" >> "$GITHUB_ENV"
 
       - name: Repair semantic model connections
+        env:
+          LHDBNAME: ${{ vars.LHDBNAME }}
         run: |
-          python .deploy/post-deploy-semantic-model-repair.py \
+          python "${DEPLOY_DIR}/post-deploy-semantic-model-repair.py" \
             --aztenantid "$AZTENANTID" \
             --azclientid "$AZCLIENTID" \
             --target_env "${GITHUB_REF_NAME}" \
-            --target_lakehouse DemoLakehouse
+            --target_lakehouse "$LHDBNAME"
 
   # -------------------------------------------------------------------------
   # Stage 4: BuildWHDacpac (dependsOn: MainETLRun) - Windows agent
