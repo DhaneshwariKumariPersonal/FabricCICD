@@ -1,0 +1,47 @@
+table countries
+	lineageTag: fbc95899-e652-4a06-a93a-75026e0f7a26
+	sourceLineageTag: [dbo].[countries]
+
+	column _corrupt_record
+		dataType: string
+		lineageTag: 791db130-0e33-4869-8c96-36460a4a4292
+		sourceLineageTag: _corrupt_record
+		summarizeBy: none
+		sourceColumn: _corrupt_record
+
+		annotation SummarizationSetBy = Automatic
+
+	column city
+		dataType: string
+		lineageTag: b75970af-0751-4993-91f6-3fd7bb03d9aa
+		sourceLineageTag: city
+		summarizeBy: none
+		sourceColumn: city
+
+		annotation SummarizationSetBy = Automatic
+
+	column country
+		dataType: string
+		lineageTag: b4b01458-aadb-4bb6-b757-6889431df2da
+		sourceLineageTag: country
+		summarizeBy: none
+		sourceColumn: country
+
+		annotation SummarizationSetBy = Automatic
+
+	column population
+		dataType: string
+		lineageTag: 2413ac20-3533-4ad7-bd94-a68b3855b31d
+		sourceLineageTag: population
+		summarizeBy: none
+		sourceColumn: population
+
+		annotation SummarizationSetBy = Automatic
+
+	partition countries = entity
+		mode: directLake
+		source
+			entityName: countries
+			schemaName: dbo
+			expressionSource: 'DirectLake - DemoLakehouse'
+
