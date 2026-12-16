@@ -1,12 +1,12 @@
 {
-  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.3.0/schema.json",
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.5.0/schema.json",
   "themeCollection": {
     "baseTheme": {
-      "name": "Fluent2-CY26SU10",
+      "name": "Fluent2-CY26SU12",
       "reportVersionAtImport": {
-        "visual": "2.14.0",
-        "report": "3.4.0",
-        "page": "2.3.1"
+        "visual": "2.16.0",
+        "report": "3.5.0",
+        "page": "2.4.0"
       },
       "type": "SharedResources"
     }
@@ -32,8 +32,8 @@
       "type": "SharedResources",
       "items": [
         {
-          "name": "Fluent2-CY26SU10",
-          "path": "BaseThemes/Fluent2-CY26SU10.json",
+          "name": "Fluent2-CY26SU12",
+          "path": "BaseThemes/Fluent2-CY26SU12.json",
           "type": "BaseTheme"
         }
       ]

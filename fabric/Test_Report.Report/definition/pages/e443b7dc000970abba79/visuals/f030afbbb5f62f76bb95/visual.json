@@ -1,16 +1,16 @@
 {
-  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.14.0/schema.json",
-  "name": "e6944008e6b605c0a7b6",
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.16.0/schema.json",
+  "name": "f030afbbb5f62f76bb95",
   "position": {
-    "x": 10.212765957446809,
+    "x": 10.491803278688524,
     "y": 0,
     "z": 0,
-    "height": 741.15501519756833,
-    "width": 1076.7173252279636,
+    "height": 821.3583138173301,
+    "width": 1095.6440281030443,
     "tabOrder": 0
   },
   "visual": {
-    "visualType": "lineStackedColumnComboChart",
+    "visualType": "ribbonChart",
     "query": {
       "queryState": {
         "Category": {
@@ -103,7 +103,7 @@
   "filterConfig": {
     "filters": [
       {
-        "name": "ca141f17969caa5bafe6",
+        "name": "931af4a9d039e11e5307",
         "field": {
           "Column": {
             "Expression": {
@@ -117,7 +117,7 @@
         "type": "Categorical"
       },
       {
-        "name": "4513109f59d3e46727af",
+        "name": "32e6e6a6db9003a105c0",
         "field": {
           "Aggregation": {
             "Expression": {
@@ -136,7 +136,7 @@
         "type": "Advanced"
       },
       {
-        "name": "c67ddbf3e831a221da7a",
+        "name": "e7c39c3fb2bd5ed861cc",
         "field": {
           "Column": {
             "Expression": {
