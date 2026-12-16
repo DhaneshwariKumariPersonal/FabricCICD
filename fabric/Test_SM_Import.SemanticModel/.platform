@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "Test_SM_Import"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "fd60ce84-3ee2-a639-46e9-6d36b1789798"
+  }
+}
